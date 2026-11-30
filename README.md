@@ -8,7 +8,7 @@ A Python toolkit and typed JavaScript client for composing and evaluating input 
 
 This public repository contains reusable library code, worker adapters, synthetic tests and documentation. It contains no paper results, experiment logs, datasets, trained weights or private execution configuration.
 
-[Website](https://data-designer.github.io/AgentInputLab/) · [PyPI](https://pypi.org/project/agentinputlab/) · [Source](https://github.com/Data-Designer/AgentInputLab-toolkit)
+[Website](https://data-designer.github.io/AgentInputLab/) · [PyPI](https://pypi.org/project/agentinputlab/) · [Source](https://github.com/Data-Designer/AgentInputLab-toolkit) · [Citation](#citation)
 
 ## Install
 
@@ -231,6 +231,21 @@ The catalog is not an all-combinations support guarantee. Real acceptance was
 run within a declared, owner-approved scope; paused, training-dependent,
 environment-blocked and failed configurations remain distinct. See
 [coverage boundaries](https://github.com/Data-Designer/AgentInputLab-toolkit/blob/main/docs/acceptance-coverage.md) before choosing a profile.
+
+## Citation
+
+If you use AgentInputLab in your research, please cite the paper below. The arXiv link and identifier will be added here.
+
+```bibtex
+@misc{zhao2026agentinputlab,
+  title = {To Optimize or Not to Optimize: When Input Optimization Helps and Hurts {LLM} Agents},
+  author = {Zhao, Chuang and Li, Xiaomeng},
+  year = {2026},
+  note = {arXiv preprint}
+}
+```
+
+For software citation metadata, see [CITATION.cff](CITATION.cff).
 
 ## Credits
 

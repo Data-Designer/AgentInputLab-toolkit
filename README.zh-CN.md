@@ -4,7 +4,7 @@
 
 面向 LLM 智能体的输入干预工具包：通过 Python、命令行、可编辑 JSON 和本地 Web 界面，把方法、模型、检索器与数据集执行／评分连接起来。
 
-[网站](https://data-designer.github.io/AgentInputLab/) · [PyPI](https://pypi.org/project/agentinputlab/) · [公开源码](https://github.com/Data-Designer/AgentInputLab-toolkit) · [完整中文教程](docs/tutorial.zh-CN.md)
+[网站](https://data-designer.github.io/AgentInputLab/) · [PyPI](https://pypi.org/project/agentinputlab/) · [公开源码](https://github.com/Data-Designer/AgentInputLab-toolkit) · [完整中文教程](docs/tutorial.zh-CN.md) · [引用](#引用)
 
 公开仓库包含库代码、适配器、合成测试和使用文档，不包含研究数据、实验日志、模型权重或私人配置。JavaScript SDK 目前通过源码构建使用，尚未发布到 npm。
 
@@ -80,6 +80,21 @@ API 密钥使用环境变量，不写入 JSON、不提交 GitHub。支持 OpenAI
 
 方法执行、模型回答和原生任务评分是不同阶段。评分依赖数据集的原始评分器；执行失败和缺分会保留，不会自动伪造成成功或得分。相同请求的旧响应回放用于验证接线，不算新的模型调用。查看[分层验收说明](docs/toolkit-acceptance.md)，不要把接口可发现等同于任意方法×数据集×模型都已实测。
 
-## 贡献与引用
+## 引用
 
-欢迎提交可复现问题：附上版本、profile、脱敏配置、错误类型与最小操作步骤；不要上传密钥、私人数据或完整研究日志。请先阅读 [CONTRIBUTING](CONTRIBUTING.md)、[许可](LICENSE) 和 [第三方声明](THIRD_PARTY_NOTICES.md)。引用信息见 [CITATION.cff](CITATION.cff)。
+如果你在研究中使用了 AgentInputLab，请引用以下论文。arXiv 链接和编号会在这里补上。
+
+```bibtex
+@misc{zhao2026agentinputlab,
+  title = {To Optimize or Not to Optimize: When Input Optimization Helps and Hurts {LLM} Agents},
+  author = {Zhao, Chuang and Li, Xiaomeng},
+  year = {2026},
+  note = {arXiv preprint}
+}
+```
+
+软件引用信息见 [CITATION.cff](CITATION.cff)。
+
+## 贡献
+
+欢迎提交可复现问题：附上版本、profile、脱敏配置、错误类型与最小操作步骤；不要上传密钥、私人数据或完整研究日志。请先阅读 [CONTRIBUTING](CONTRIBUTING.md)、[许可](LICENSE) 和 [第三方声明](THIRD_PARTY_NOTICES.md)。

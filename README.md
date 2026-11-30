@@ -234,14 +234,17 @@ environment-blocked and failed configurations remain distinct. See
 
 ## Citation
 
-If you use AgentInputLab in your research, please cite the paper below. The arXiv link and identifier will be added here.
+If you use AgentInputLab in your research, please cite the paper [arXiv:2611.37373](https://arxiv.org/abs/2611.37373).
 
 ```bibtex
 @misc{zhao2026agentinputlab,
   title = {To Optimize or Not to Optimize: When Input Optimization Helps and Hurts {LLM} Agents},
   author = {Zhao, Chuang and Li, Xiaomeng},
   year = {2026},
-  note = {arXiv preprint}
+  eprint = {2611.37373},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.CL},
+  url = {https://arxiv.org/abs/2611.37373}
 }
 ```
 

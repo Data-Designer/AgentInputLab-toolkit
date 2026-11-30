@@ -82,14 +82,17 @@ API 密钥使用环境变量，不写入 JSON、不提交 GitHub。支持 OpenAI
 
 ## 引用
 
-如果你在研究中使用了 AgentInputLab，请引用以下论文。arXiv 链接和编号会在这里补上。
+如果你在研究中使用了 AgentInputLab，请引用论文 [arXiv:2611.37373](https://arxiv.org/abs/2611.37373)。
 
 ```bibtex
 @misc{zhao2026agentinputlab,
   title = {To Optimize or Not to Optimize: When Input Optimization Helps and Hurts {LLM} Agents},
   author = {Zhao, Chuang and Li, Xiaomeng},
   year = {2026},
-  note = {arXiv preprint}
+  eprint = {2611.37373},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.CL},
+  url = {https://arxiv.org/abs/2611.37373}
 }
 ```
 

@@ -64,6 +64,13 @@ All initial, pre-update, adaptation and post-update model calls count toward the
 original per-case limits. Zero monetary prices mean unconfigured prices, not
 zero token or call usage.
 
+For the DeepSeek Chat Completions endpoint, set
+`deployment.completion_limit_field` to `"max_tokens"`. This sends the existing
+per-call allowance under the field DeepSeek expects instead of
+`max_completion_tokens`. Set the provider field only in this option; do not put
+either token-limit field in `deployment.extra_body`. Leave the option unset to
+keep the SDK request unchanged on other endpoints.
+
 For prepared STATE, ToolSandbox or Tau feedback, replace `stream` with:
 
 ```json

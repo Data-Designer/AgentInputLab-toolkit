@@ -23,6 +23,9 @@ from ..protocol import (
     validate_dependency_hashes,
     visible_shared_budget,
 )
+from . import _tau_banking_corpus_order as corpus_order
+from . import _tau_hosted_roles as hosted_roles
+from ._tau_hosted_request_view import model_messages as hosted_model_messages
 from ._live_history import NativeHistorySession, validate_history_transform
 
 _SHARED_BUDGET_STOP_MESSAGE = "I could not complete the task within the shared run budget."
@@ -391,15 +394,15 @@ def _install_local_tau_cost_accounting(config: Mapping[str, Any]) -> frozenset[s
 
 
 def _local_tau_nl_evaluator_binding(config: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    """Bind τ³'s NL-assertion judge to the declared local model endpoint.
+    """Bind τ³'s NL-assertion judge to an explicitly declared model endpoint.
 
     The pinned τ³ scorer evaluates the final Banking Knowledge task with an
     LLM-backed natural-language assertion.  Upstream defaults that judge to a
     closed GPT endpoint.  A fully local paper profile must not silently leave
     the declared runtime and contact that endpoint.  For explicit loopback
     profiles, use the same frozen model/load set and deterministic decoding
-    controls as the two simulated participants.  External/API profiles retain
-    the upstream evaluator binding.
+    controls as the two simulated participants. Opted-in hosted routes use the
+    same evaluator and deterministic settings through the scoped transport.
     """
 
     local_models = _local_tau_model_ids(config)
@@ -407,17 +410,20 @@ def _local_tau_nl_evaluator_binding(config: Mapping[str, Any]) -> Mapping[str, A
     raw_args = config.get("llm_args_agent")
     if not isinstance(model, str) or not isinstance(raw_args, Mapping):
         return None
-    if model.rsplit("/", 1)[-1] not in local_models:
+    hosted = hosted_roles.binding(config) is not None
+    if not hosted and model.rsplit("/", 1)[-1] not in local_models:
         return None
     args = dict(raw_args)
     args["temperature"] = 0.0
     args["response_format"] = {"type": "json_object"}
-    return {"model": model, "arguments": args, "provenance": "declared_local_load_set"}
+    return {"model": model, "arguments": args,
+            "provenance": "declared_hosted_role_transport" if hosted else "declared_local_load_set"}
 
 
 def _install_local_tau_nl_evaluator(config: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    """Install the explicit local NL-assertion evaluator in the pinned scorer."""
+    """Install the explicit NL-assertion evaluator in the pinned scorer."""
 
+    hosted_roles.require_active(config)
     binding = _local_tau_nl_evaluator_binding(config)
     if binding is None:
         return None
@@ -458,6 +464,7 @@ class Tau3Provider:
             "capture_max_attempts",
             "capture_text_only_fallback",
             "capture_task_ids",
+            corpus_order.OPTION,
         }
     )
 
@@ -487,7 +494,7 @@ class Tau3Provider:
 
     def doctor(self, config: Mapping[str, Any]) -> tuple[str, ...]:
         try:
-            self._validate_config(config)
+            parsed = self._validate_config(config)
             head = subprocess.check_output(
                 ["git", "rev-parse", "HEAD"],
                 text=True,
@@ -501,6 +508,7 @@ class Tau3Provider:
             from tau2.runner.simulation import run_simulation
 
             del LLMAgent, build_orchestrator, get_tasks, run_simulation
+            corpus_order.check_available(parsed)
         except Exception as exc:
             return (f"{type(exc).__name__}: {exc}",)
         return ()
@@ -511,8 +519,23 @@ class Tau3Provider:
         *,
         output_root: Path,
     ) -> tuple[Mapping[str, Any], ...]:
-        del output_root
         parsed = self._validate_config(config)
+        with hosted_roles.scorer_scope(parsed), corpus_order.bound_native_order(parsed) as digest:
+            rows = self._capture(parsed, output_root=output_root)
+        if digest is None:
+            return rows
+        return tuple(
+            {**row, "protected": {**row["protected"], "bm25_corpus_order_sha256": digest}}
+            for row in rows
+        )
+
+    def _capture(
+        self,
+        parsed: Mapping[str, Any],
+        *,
+        output_root: Path,
+    ) -> tuple[Mapping[str, Any], ...]:
+        del output_root
         _install_local_tau_cost_accounting(parsed)
         _install_local_tau_nl_evaluator(parsed)
         _install_agentinputlab_retriever(parsed)
@@ -667,9 +690,33 @@ class Tau3Provider:
         role: str,
         work_dir: Path,
     ) -> ProviderArmResult:
+        parsed = self._validate_config(config)
+        protected = replay_record.get("protected")
+        expected = protected.get("bm25_corpus_order_sha256") if isinstance(protected, Mapping) else None
+        if isinstance(protected, Mapping) and "bm25_corpus_order_sha256" in protected and expected is None:
+            raise OfficialArenaError("tau3 protected BM25 corpus order digest is invalid")
+        with hosted_roles.scorer_scope(parsed), corpus_order.bound_native_order(parsed, expected=expected):
+            return self._run_arm(
+                parsed,
+                replay_record=replay_record,
+                arm_payload=arm_payload,
+                seed=seed,
+                role=role,
+                work_dir=work_dir,
+            )
+
+    def _run_arm(
+        self,
+        parsed: Mapping[str, Any],
+        *,
+        replay_record: Mapping[str, Any],
+        arm_payload: Mapping[str, Any],
+        seed: int,
+        role: str,
+        work_dir: Path,
+    ) -> ProviderArmResult:
         if self.history_transform is not None and (work_dir / "live-history.json").exists():
             raise OfficialArenaError("native history output must be a fresh episode")
-        parsed = self._validate_config(config)
         local_unpriced_models = _install_local_tau_cost_accounting(parsed)
         nl_evaluator_binding = _install_local_tau_nl_evaluator(parsed)
         _install_agentinputlab_retriever(parsed)
@@ -760,6 +807,7 @@ class Tau3Provider:
             materialized=state,
             budget=remaining_budget,
             history_transform=self.history_transform,
+            stable_hosted_retrieval_view=hosted_roles.binding(parsed) is not None,
         )
         user = build_user(
             "user_simulator",
@@ -1025,6 +1073,7 @@ class Tau3Provider:
         )
         if "retriever_override" in config:
             _validate_retriever_override(config["retriever_override"])
+        corpus_order.validate_config(config)
         return config
 
 
@@ -1462,10 +1511,12 @@ def _intervened_tau_agent_class() -> type[Any]:
             materialized: Mapping[str, Any],
             budget: Mapping[str, Any],
             history_transform: Any = None,
+            stable_hosted_retrieval_view: bool = False,
             **kwargs: Any,
         ):
             super().__init__(*args, **kwargs)
             self._materialized = materialized
+            self._stable_hosted_retrieval_view = stable_hosted_retrieval_view
             self._first_turn = True
             self._budget = budget
             self._budget_stopped = False
@@ -1547,6 +1598,8 @@ def _intervened_tau_agent_class() -> type[Any]:
                     cost=0.0,
                 )
             messages = state.system_messages + state.messages
+            if self._stable_hosted_retrieval_view:
+                messages = hosted_model_messages(messages)
             if self._history_session is not None:
                 remaining = self._history_session.remaining(self._history_target_usage())
                 if remaining["max_model_calls"] < 1 or remaining["max_output_tokens"] < 1:

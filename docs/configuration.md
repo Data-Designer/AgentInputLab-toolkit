@@ -196,6 +196,47 @@ the run's cumulative budget remains in force. This opt-in example changes the
 named stage allocation and its fingerprint. Raw-completion Decomp/UDCS profiles
 set their native per-call limits in method parameters.
 
+### Active Task Disambiguation: joint H2/Q2
+
+The default ATD layout samples hypotheses and questions separately, then
+partitions the hypotheses for each question. Set `request_layout` to
+`joint_h2q2` to request two hypotheses, then generate both questions and their
+answer categories in one joint request. The adapter uses uniform empirical
+information gain to select a clarification in either layout.
+
+```json
+{
+  "release_id": "clarify.active_task_disambiguation.eig_uniform",
+  "parameters": {
+    "controls": {
+      "request_layout": "joint_h2q2",
+      "total_hypotheses": 2,
+      "total_questions": 2,
+      "max_tokens": 512,
+      "temperature": 0.7
+    }
+  },
+  "backend": {
+    "base_url": "https://your-endpoint.example/v1",
+    "model_id": "your-model",
+    "deployment_identity": {"revision": "your-model-revision"},
+    "api_key_env": "OPENAI_API_KEY",
+    "max_output_tokens_per_call": 512,
+    "stage_output_caps": {
+      "active_task_disambiguation:partition_hypotheses": 1024
+    }
+  },
+  "budget": {"max_model_calls": 8, "max_output_tokens": 4096},
+  "seed": 17
+}
+```
+
+The endpoint must support chat, JSON-object output, seed, and the declared
+stage sizes. The two stages reserve 512 and 1,024 output tokens within the
+shared budget; allow at least two calls and 1,536 output tokens. If a configured
+backend wrapper would shorten either stage, ATD fails before the first request.
+An incomplete answer grid is reported as a method failure without retry.
+
 ## Per-case retrieval without hand-writing a document list
 
 For tasks whose native visible state contains documents, opt in to a fresh
@@ -455,8 +496,8 @@ identical rankings to SQLite. Do not combine this retriever with a second
 
 ### Score observed retrieval rankings
 
-On BRIGHT Earth Science and FiQA, the supported Decomp, Self-Ask, RRR, IRCoT
-and Q-RAG patch releases can supply their own ranked retrieval evidence to
+On BRIGHT Earth Science and FiQA, the supported Decomp, Self-Ask, RRR, IRCoT,
+Q-RAG and Adaptive-RAG releases can supply their own ranked retrieval evidence to
 the native scorer. Bind the real corpus retriever and pass this predictor
 configuration:
 
@@ -2182,13 +2223,38 @@ and completed environments can be verified/reused without `--allow-network`.
 
 Use the same model ID and deployment identity in `run.json.backend`. These
 native profiles bind the user simulator and assertion judge to the evaluated
-backbone, use local endpoints, and report environment calls separately from the
+backbone and report environment calls separately from the
 agent budget. They are not independent-judge leaderboard evaluations. Retail
 keeps native seed 17, temperature 0 and zero retries; set `run.json.seed` to 17.
 The evaluated agent and intervention share `run.json.budget`; explicitly set
 `max_context_tokens`. Environment caps above do not increase the agent allowance.
 For Banking, omit `judge_max_tokens` (the native judge uses the agent cap),
 use `retrieval_config: "bm25"` and `retrieval_config_kwargs: {}` as applicable.
+Local endpoints are the default. To use a hosted Banking model with
+`config evaluate-arena`, set `parameters.hosted_role_transport: true` and
+explicit HTTPS URLs in both the run's `backend` and the arena's
+`environment_backend`. Keep the model ID and deployment identity identical.
+The worker reads the two credentials from their named environment variables
+and routes the judge through the environment endpoint. Use a capture bound to
+the same roles and settings. For hosted Banking, retrieval clocks remain in the native trace but are omitted from the hosted agent request. Retail continues to require local endpoints.
+
+For a Banking capture that will be replayed on another host, record the native
+BM25 document order on the capture host:
+
+```sh
+python -m workers.official_arenas.providers._tau_banking_corpus_order \
+  --documents ./upstream/tau2-bench/data/tau2/domains/banking_knowledge/documents \
+  --output ./banking-order.json
+```
+
+Put the returned `{"path": "...", "sha256": "..."}` object in
+`parameters.bm25_corpus_order` of the Banking arena config. A relative path
+is resolved next to the arena config. Keep the same manifest and database on
+the replay host; only the path may change. Preflight checks all native corpus
+documents before spending any model calls. This preserves the capture host's
+tie order for native `bm25` or `bm25_grep`, and does not change the scorer,
+document scores, or an existing configuration that omits the field.
+
 Banking's `train` selector does not establish a disjoint official training split;
 declare development/heldout groups when preparing a fitter.
 

@@ -62,6 +62,136 @@ def test_tau_retail_keeps_native_fixed_seed(configured):
         native.provider_config(replace(run, seed=18))
 
 
+def test_hosted_banking_requires_opt_in_and_binds_the_native_judge(configured, tmp_path):
+    from workers.official_arenas.protocol import OfficialArenaError
+    from workers.official_arenas.providers.tau3 import Tau3Provider, _local_tau_nl_evaluator_binding
+
+    run, root = configured
+    backend = {**BACKEND, "base_url": "https://model.example/v1"}
+    run = replace(run, backend=backend)
+    plain = NativeArenaConfig("tau_banking", str(root), environment_backend=backend)
+    with pytest.raises(ValidationError, match="requires explicit local endpoints"):
+        plain.provider_config(run)
+    native = replace(plain, parameters={"hosted_role_transport": True})
+    config = native.provider_config(run)
+    assert config["locked_dependency_hashes"]["hosted_role_transport"]
+    judge = _local_tau_nl_evaluator_binding(config)
+    assert judge["model"] == config["llm_agent"] == config["llm_user"]
+    assert judge["provenance"] == "declared_hosted_role_transport"
+    assert judge["arguments"] == {
+        **config["llm_args_agent"], "temperature": 0.0, "response_format": {"type": "json_object"}
+    }
+    with pytest.raises(OfficialArenaError, match="requires a verified scoped"):
+        Tau3Provider().capture(config, output_root=tmp_path)
+    with pytest.raises(OfficialArenaError, match="requires a verified scoped"):
+        Tau3Provider().run_arm(config, replay_record={}, arm_payload={}, seed=17,
+                               role="treatment", work_dir=tmp_path)
+    with pytest.raises(ValidationError):
+        NativeArenaConfig("tau_retail", str(root), environment_backend=backend,
+                          parameters={"hosted_role_transport": True})
+
+
+@pytest.mark.parametrize("url", ["http://model.example/v1", "https://127.0.0.1/v1"])
+def test_hosted_banking_rejects_non_https_or_loopback_destination(configured, url):
+    run, root = configured
+    backend = {**BACKEND, "base_url": url}
+    native = NativeArenaConfig("tau_banking", str(root), environment_backend=backend,
+                              parameters={"hosted_role_transport": True})
+    with pytest.raises(ValidationError, match="requires explicit HTTPS"):
+        native.provider_config(replace(run, backend=backend))
+
+
+def test_hosted_banking_rejects_changed_frozen_endpoint(configured, tmp_path):
+    from agentinputlab.tau_arena_configuration import role_calls
+
+    run, root = configured
+    backend = {**BACKEND, "base_url": "https://model.example/v1"}
+    run = replace(run, backend=backend)
+    native = NativeArenaConfig("tau_banking", str(root), environment_backend=backend,
+                              parameters={"hosted_role_transport": True})
+    config = native.provider_config(run)
+    changed = replace(native, environment_backend={**backend, "base_url": "https://other.example/v1"})
+    assert changed.provider_config(run)["locked_dependency_hashes"] != config["locked_dependency_hashes"]
+    with pytest.raises(ValidationError, match="does not match the frozen role binding"):
+        with role_calls(changed, run, config, tmp_path):
+            pytest.fail("transport started with a mismatched route")
+
+
+def test_hosted_banking_restores_upstream_judge_on_exception(configured, tmp_path, monkeypatch):
+    from workers.official_arenas.providers import _tau_hosted_roles
+    from workers.official_arenas.providers.tau3 import Tau3Provider, _install_local_tau_nl_evaluator
+
+    run, root = configured
+    backend = {**BACKEND, "base_url": "https://model.example/v1"}
+    native = NativeArenaConfig("tau_banking", str(root), environment_backend=backend,
+                              parameters={"hosted_role_transport": True})
+    config = native.provider_config(replace(run, backend=backend))
+    original = {"temperature": 1}
+    scorer = SimpleNamespace(DEFAULT_LLM_NL_ASSERTIONS="original-scorer-model",
+                             DEFAULT_LLM_NL_ASSERTIONS_ARGS=original)
+    tau = ModuleType("tau2")
+    tau.evaluator = ModuleType("tau2.evaluator")
+    tau.evaluator.evaluator_nl_assertions = scorer
+    monkeypatch.setitem(sys.modules, "tau2", tau)
+    monkeypatch.setitem(sys.modules, "tau2.evaluator", tau.evaluator)
+
+    def interrupted(_self, parsed, **kwargs):
+        _install_local_tau_nl_evaluator(parsed)
+        assert scorer.DEFAULT_LLM_NL_ASSERTIONS == "openai/fixture"
+        assert scorer.DEFAULT_LLM_NL_ASSERTIONS_ARGS["response_format"] == {"type": "json_object"}
+        raise RuntimeError("fixture interrupted")
+
+    monkeypatch.setattr(Tau3Provider, "_run_arm", interrupted)
+    with _tau_hosted_roles.activate(config), pytest.raises(RuntimeError, match="fixture interrupted"):
+        Tau3Provider().run_arm(config, replay_record={}, arm_payload={}, seed=17,
+                               role="treatment", work_dir=tmp_path)
+    assert scorer.DEFAULT_LLM_NL_ASSERTIONS == "original-scorer-model"
+    assert scorer.DEFAULT_LLM_NL_ASSERTIONS_ARGS is original
+
+
+@pytest.mark.parametrize("role", ["agent", "user", "judge"])
+def test_hosted_banking_reuses_role_accounting_without_following_redirects(configured, tmp_path, monkeypatch, role):
+    httpx = pytest.importorskip("httpx")
+
+    from agentinputlab.recipes import skillopt_tau
+    from agentinputlab.tau_arena_configuration import role_calls
+    from workers.official_arenas.providers import _tau_hosted_roles
+    from workers.official_arenas.protocol import OfficialArenaError
+
+    run, root = configured
+    target = {**BACKEND, "base_url": "https://model.example/v1", "api_key_env": "TEST_AGENT_KEY"}
+    environment = {**BACKEND, "base_url": "https://env.example/v1", "api_key_env": "TEST_ENV_KEY"}
+    run = replace(run, backend=target)
+    native = NativeArenaConfig("tau_banking", str(root), environment_backend=environment,
+                              parameters={"hosted_role_transport": True})
+    config = native.provider_config(run)
+    monkeypatch.setenv("TEST_AGENT_KEY", "fixture-agent")
+    monkeypatch.setenv("TEST_ENV_KEY", "fixture-environment")
+    monkeypatch.setattr(skillopt_tau, "_native_role", lambda: role)
+    seen = []
+    body = b'{"model":"fixture","seed":17,"max_tokens":512,"messages":[]}'
+
+    def redirect(request):
+        seen.append(request)
+        return httpx.Response(307, json={}, headers={"Location": "https://other.example/changed"})
+
+    with httpx.Client(transport=httpx.MockTransport(redirect), follow_redirects=True) as client:
+        with role_calls(native, run, config, tmp_path) as events:
+            _tau_hosted_roles.require_active(config)
+            result = client.post(target["base_url"] + "/chat/completions", content=body)
+    assert result.status_code == 307
+    wire, = seen
+    chosen = target if role == "agent" else environment
+    assert str(wire.url) == chosen["base_url"] + "/chat/completions" and wire.content == body
+    assert wire.headers["Authorization"] == "Bearer " + (
+        "fixture-agent" if role == "agent" else "fixture-environment"
+    )
+    assert [e["role"] for e in events] == [role]
+    assert "fixture-" not in (tmp_path / "native-call-0001.json").read_text()
+    with pytest.raises(OfficialArenaError, match="requires a verified scoped"):
+        _tau_hosted_roles.require_active(config)
+
+
 @pytest.mark.parametrize("kind", ["tau_banking", "tau_retail"])
 @pytest.mark.parametrize("extensions", [{}, {"chat_template_kwargs": {"enable_thinking": True}}])
 def test_explicit_native_agent_extensions_do_not_change_helper_or_environment(configured, kind, extensions):

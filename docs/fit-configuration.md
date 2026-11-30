@@ -76,6 +76,9 @@ Replace all example data and deployment identities. Zero pricing represents an
 explicitly unpriced local deployment, not free compute; set real provider prices
 and a corresponding cost cap when applicable. The native `max_tokens` fitting
 accounting remains unchanged; it is not a renamed test-time output-only budget.
+When a custom Chat Completions endpoint such as DeepSeek expects `max_tokens`,
+set `deployment.completion_limit_field` to `"max_tokens"`. This only selects
+the per-call field sent to the provider; it does not change the fit limits.
 All optimization controls are required, so missing fields cannot silently select
 a large default fit. Train/validation labels, IDs and full inputs must be
 disjoint; test-labeled records are rejected rather than relabeled.

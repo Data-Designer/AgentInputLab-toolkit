@@ -138,10 +138,13 @@ def _account_calls(output, configuration, native):
     """
     import httpx
 
+    from workers.official_arenas.providers import _tau_hosted_roles as hosted
+
     original, events = httpx.Client.send, []
     logical = native["llm_args_agent"]["api_base"].rstrip("/") + "/chat/completions"
 
     def send(client, request, *args, **kwargs):
+        hosted.require_active(native)
         if request.method != "POST" or str(request.url) != logical:
             raise ValidationError("Unexpected native Tau endpoint; no request was forwarded")
         role = _native_role()
@@ -175,6 +178,9 @@ def _account_calls(output, configuration, native):
         events.append(event)
         index = len(events)
         try:
+            if hosted.binding(native) is not None:
+                # Never forward the role's credential to a redirect target.
+                kwargs["follow_redirects"] = False
             response = original(client, wire, *args, **kwargs)
             response.read()
             value = response.json()

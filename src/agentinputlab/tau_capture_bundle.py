@@ -27,6 +27,11 @@ def _semantic(config):
     value = to_jsonable(config)
     value.pop("limit", None)
     value.pop("capture_task_ids", None)
+    if "bm25_corpus_order" in value:
+        pin = _reference(value["bm25_corpus_order"], "bm25_corpus_order")
+        if value.get("locked_dependency_hashes", {}).get("bm25_corpus_order") != pin["sha256"]:
+            raise ValidationError("capture bundle BM25 corpus order is not bound to the native configuration")
+        value["bm25_corpus_order"] = {"sha256": pin["sha256"]}
     for key in ("llm_args_agent", "llm_args_user", "llm_args_judge"):
         if key in value:
             if value[key].get("api_key") != "agentinputlab-native-role-routing":

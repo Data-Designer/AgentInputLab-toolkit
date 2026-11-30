@@ -162,13 +162,14 @@ class LLMConfig:
     base_url: str | None = None
     api_key_env: str | None = None
     extra_body: Mapping[str, Any] | None = None
+    completion_limit_field: str | None = None
 
     @classmethod
     def from_json(cls, raw: str) -> LLMConfig:
         value = _loads_strict_json(raw)
         root = _require_mapping(value, "LLM configuration")
         required = {"api_provider", "max_tokens_per_call", "json_mode", "roles"}
-        allowed = required | {"base_url", "api_key_env", "extra_body"}
+        allowed = required | {"base_url", "api_key_env", "extra_body", "completion_limit_field"}
         if not required.issubset(root) or not set(root).issubset(allowed):
             raise WorkerFailure(
                 "INVALID_SCHEMA", "LLM configuration fields do not match the protocol"
@@ -247,6 +248,17 @@ class LLMConfig:
                 )
             extra_body = dict(_require_mapping(extra_body_value, "LLM extra_body"))
             _canonical_json(extra_body)
+        limit_field = root.get("completion_limit_field")
+        if limit_field is not None:
+            if base_url is None or limit_field not in ("max_tokens", "max_completion_tokens"):
+                raise WorkerFailure(
+                    "INVALID_LLM_CONFIG",
+                    "LLM completion_limit_field requires an operator-bound endpoint and a supported field",
+                )
+            if {"max_tokens", "max_completion_tokens"} & (extra_body or {}).keys():
+                raise WorkerFailure(
+                    "INVALID_LLM_CONFIG", "LLM extra_body must not override the configured completion limit"
+                )
         return cls(
             api_provider=provider,
             max_tokens_per_call=max_tokens,
@@ -255,6 +267,7 @@ class LLMConfig:
             base_url=base_url,
             api_key_env=api_key_env,
             extra_body=extra_body,
+            completion_limit_field=limit_field,
         )
 
 
@@ -343,9 +356,14 @@ class ProviderAttemptClient:
 class CompletionDefaults:
     """Inject immutable deployment-only completion fields before observation."""
 
-    def __init__(self, delegate: Any, extra_body: Mapping[str, Any]) -> None:
+    def __init__(
+        self, delegate: Any, extra_body: Mapping[str, Any], *,
+        completion_limit_field: str | None = None, max_tokens_per_call: int | None = None,
+    ) -> None:
         self._delegate = delegate
         self._extra_body = dict(extra_body)
+        self._limit_field = completion_limit_field
+        self._max_tokens = max_tokens_per_call
 
     def create(self, *args: Any, **kwargs: Any) -> Any:
         if "extra_body" in kwargs:
@@ -361,6 +379,17 @@ class CompletionDefaults:
             raise WorkerFailure(
                 "UPSTREAM_INTERFACE_MISMATCH", "upstream ACE seed differs from the fit controls"
             )
+        if self._limit_field is not None:
+            fields = ("max_tokens", "max_completion_tokens")
+            if (self._limit_field not in fields or type(self._max_tokens) is not int
+                    or self._max_tokens < 1 or any(name in self._extra_body for name in fields)):
+                raise WorkerFailure("INVALID_LLM_CONFIG", "invalid ACE completion limit binding")
+            limits = [kwargs.pop(name) for name in fields if name in kwargs]
+            if any(type(n) is not int or not 1 <= n <= self._max_tokens for n in limits):
+                raise WorkerFailure("INVALID_BUDGET", "upstream ACE requested an invalid completion limit")
+            if len(limits) == 2 and limits[0] != limits[1]:
+                raise WorkerFailure("INVALID_BUDGET", "upstream ACE requested conflicting completion limits")
+            kwargs[self._limit_field] = limits[0] if limits else self._max_tokens
         return self._delegate.create(*args, extra_body=dict(self._extra_body), **kwargs)
 
     def __getattr__(self, name: str) -> Any:
@@ -368,18 +397,18 @@ class CompletionDefaults:
 
 
 class CompletionDefaultChat:
-    def __init__(self, delegate: Any, extra_body: Mapping[str, Any]) -> None:
+    def __init__(self, delegate: Any, extra_body: Mapping[str, Any], **limit: Any) -> None:
         self._delegate = delegate
-        self.completions = CompletionDefaults(delegate.completions, extra_body)
+        self.completions = CompletionDefaults(delegate.completions, extra_body, **limit)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._delegate, name)
 
 
 class CompletionDefaultClient:
-    def __init__(self, delegate: Any, extra_body: Mapping[str, Any]) -> None:
+    def __init__(self, delegate: Any, extra_body: Mapping[str, Any], **limit: Any) -> None:
         self._delegate = delegate
-        self.chat = CompletionDefaultChat(delegate.chat, extra_body)
+        self.chat = CompletionDefaultChat(delegate.chat, extra_body, **limit)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._delegate, name)
@@ -547,6 +576,11 @@ class UsageTracker:
                 incoming * pricing.input_cost_per_million
                 + outgoing * pricing.output_cost_per_million
             ) / 1_000_000
+            if (self.llm_config.completion_limit_field is not None
+                    and outgoing > self.llm_config.max_tokens_per_call):
+                raise WorkerFailure(
+                    "PROVIDER_BUDGET_BREACH", "ACE provider exceeded the configured per-call output cap"
+                )
             if self.provider_input_tokens + self.provider_output_tokens > self.controls.max_tokens:
                 raise WorkerFailure(
                     "TOKEN_BUDGET_EXCEEDED", "ACE exceeded the request token budget"
@@ -827,7 +861,10 @@ class ACEWorkerRuntime:
                 "INVALID_LLM_CONFIG", "deployment seed differs from the fit controls"
             )
         extra_body["seed"] = seed
-        clients = tuple(CompletionDefaultClient(client, extra_body) for client in clients)
+        clients = tuple(CompletionDefaultClient(
+            client, extra_body, completion_limit_field=self.llm_config.completion_limit_field,
+            max_tokens_per_call=self.llm_config.max_tokens_per_call,
+        ) for client in clients)
         components = (
             ace_system.generator,
             ace_system.reflector,

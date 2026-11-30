@@ -129,6 +129,13 @@ class NativeArenaConfig:
             object.__setattr__(self, "worker_python", str(Path(self.worker_python).expanduser().absolute()))
         parameters = _json_mapping(self.parameters, "arena parameters")
         _known(parameters, set(_PARAMETERS[self.arena]), "arena parameters")
+        if self.arena == "tau_banking" and "bm25_corpus_order" in parameters:
+            from agentinputlab.fit_configuration import _reference
+
+            pin = _reference(parameters["bm25_corpus_order"], "bm25_corpus_order")
+            parameters = _json_mapping({**parameters, "bm25_corpus_order": {
+                **pin, "path": str(Path(pin["path"]).expanduser().absolute()),
+            }}, "arena parameters")
         environment = _json_mapping(self.environment_backend, "environment_backend")
         _known(environment, {"model_id", "base_url", "api_key_env", "deployment_identity", "timeout_seconds", "extra_body"},
                "environment_backend (use api_key_env, never a plaintext key)")
@@ -162,6 +169,13 @@ class NativeArenaConfig:
             pin = _reference(value["capture_bundle"], "capture_bundle")
             source = Path(pin["path"]).expanduser()
             value["capture_bundle"] = {**pin, "path": str(source if source.is_absolute() else path.parent / source)}
+        parameters = value.get("parameters")
+        if value.get("arena") == "tau_banking" and isinstance(parameters, dict) and "bm25_corpus_order" in parameters:
+            from agentinputlab.fit_configuration import _reference
+
+            pin = _reference(parameters["bm25_corpus_order"], "bm25_corpus_order")
+            source = Path(pin["path"]).expanduser()
+            parameters["bm25_corpus_order"] = {**pin, "path": str(source if source.is_absolute() else path.parent / source)}
         if isinstance(value.get("scorer_cache"), str):
             if not value["scorer_cache"].strip():
                 raise ValidationError("scorer_cache must be an explicit cache directory")

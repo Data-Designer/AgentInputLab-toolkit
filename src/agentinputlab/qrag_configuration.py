@@ -16,6 +16,42 @@ from agentinputlab.contracts.errors import AgentInputLabError, ValidationError
 from agentinputlab.contracts.serialization import content_hash, freeze_mapping, to_jsonable
 
 RELEASES = {"acquire.qrag.released_checkpoint_native", "acquire.qrag.reader_transfer_factorial"}
+_POLICY_REPLAY_V1 = "agentinputlab.qrag.policy-replay.v1"
+_POLICY_REPLAY_V2 = "agentinputlab.qrag.policy-replay.v2"
+
+
+def _frozen_policy_texts(saved, request, artifacts):
+    from agentinputlab.algorithms.acquire.qrag.common_support import (
+        QRAGPolicyRequest,
+        _policy_candidate_text,
+    )
+    from agentinputlab.algorithms.acquire.qrag.reader_adapter import QRAG_QUERY_READER_PROFILE
+    from agentinputlab.backends.retrieval import Document, RetrievalResult
+
+    if artifacts.get("reader_profile") != QRAG_QUERY_READER_PROFILE:
+        raise ValidationError("separate Q-RAG policy inputs require the factorial native query reader")
+    raw = saved.get("policy_request")
+    if not isinstance(raw, Mapping) or set(raw) != {"question", "candidates", "seed", "max_steps"}:
+        raise ValidationError("saved Q-RAG policy request is not a complete candidate DTO")
+    if (raw["question"] != request["question"] or type(raw["seed"]) is not int
+            or raw["seed"] != request["seed"] or type(raw["max_steps"]) is not int
+            or raw["max_steps"] != request["max_steps"]):
+        raise ValidationError("saved Q-RAG policy view changed question, seed or horizon")
+    if not isinstance(raw["candidates"], (list, tuple)):
+        raise ValidationError("saved Q-RAG policy candidates must be an ordered sequence")
+    try:
+        typed = tuple(RetrievalResult(**(dict(row) | {"document": Document(**row["document"])}))
+                      for row in raw["candidates"])
+        policy = QRAGPolicyRequest(question=raw["question"], candidates=typed, seed=raw["seed"],
+                                  max_steps=raw["max_steps"])
+    except (AgentInputLabError, KeyError, TypeError, ValueError):
+        raise ValidationError("saved Q-RAG policy candidates are invalid") from None
+    if content_hash(to_jsonable(policy)) != content_hash(raw):
+        raise ValidationError("saved Q-RAG policy candidate DTO changed during validation")
+    reader = tuple((row["document_id"], row["text"]) for row in request["candidates"])
+    if tuple((row.document.doc_id, row.document.text) for row in typed) != reader:
+        raise ValidationError("saved Q-RAG policy IDs/order/bodies differ from the reader")
+    return tuple(_policy_candidate_text(row) for row in typed)
 
 
 def load_policy_replay(settings, artifacts, request):
@@ -25,7 +61,8 @@ def load_policy_replay(settings, artifacts, request):
 
     saved = load_pinned_json_mapping(settings["policy_replay_path"],
         expected_sha256=settings["policy_replay_sha256"])
-    if saved.get("schema") != "agentinputlab.qrag.policy-replay.v1" or content_hash(
+    schema = saved.get("schema")
+    if schema not in (_POLICY_REPLAY_V1, _POLICY_REPLAY_V2) or content_hash(
             saved.get("request")) != content_hash(request):
         raise ValidationError("saved Q-RAG policy does not match this question/candidates/seed/horizon")
     if saved.get("artifact_identity_sha256") != content_hash(artifacts):
@@ -35,7 +72,9 @@ def load_policy_replay(settings, artifacts, request):
     response = freeze_mapping(saved["response"])
     candidates = request["candidates"]
     _validate_response(response, tuple(row["document_id"] for row in candidates))
-    if response.get("candidate_text_sha256") != content_hash(tuple(row["text"].strip() for row in candidates)):
+    texts = (tuple(row["text"].strip() for row in candidates) if schema == _POLICY_REPLAY_V1 else
+             _frozen_policy_texts(saved, request, artifacts))
+    if response.get("candidate_text_sha256") != content_hash(texts):
         raise ValidationError("Q-RAG policy candidate text checksum mismatch")
     return response
 
@@ -273,7 +312,8 @@ class QRAGBatchBinder:
                 if not isinstance(ref.get("path"), str) or not ref["path"].strip():
                     raise ValidationError("policy replay reference requires a path")
                 saved = load_pinned_json_mapping(ref["path"], expected_sha256=ref.get("sha256"))
-                if saved.get("schema") != "agentinputlab.qrag.policy-replay.v1" or not isinstance(saved.get("request"), Mapping):
+                if (saved.get("schema") not in (_POLICY_REPLAY_V1, _POLICY_REPLAY_V2)
+                        or not isinstance(saved.get("request"), Mapping)):
                     raise ValidationError("invalid Q-RAG policy replay schema/request")
                 key = content_hash(saved["request"])
                 if key in self.replays:

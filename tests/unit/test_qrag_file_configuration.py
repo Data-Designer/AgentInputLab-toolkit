@@ -475,3 +475,53 @@ def test_invalid_saved_policy_is_not_a_consumed_model_attempt(wired, tmp_path):
     assert not backend.requests and not selections
     assert not invocations
     assert result["records"][0]["usage"]["model_calls"] == 0
+
+
+@pytest.mark.parametrize("tamper", [None, "title", "body", "order", "seed", "reader", "v1"])
+def test_separate_title_aware_policy_and_body_only_reader(wired, tmp_path, tamper):
+    from agentinputlab.algorithms.acquire.qrag.reader_adapter import (
+        QRAG_QUERY_PROMPT_SHA256, QRAG_QUERY_READER_PROFILE,
+    )
+    from agentinputlab.backends.retrieval import Document, RetrievalResult
+    from agentinputlab.contracts.errors import AgentInputLabError
+    from agentinputlab.contracts.serialization import content_hash, to_jsonable
+
+    value, backend, selections, invocations = wired
+    if tamper != "reader":
+        value["parameters"]["artifacts"].update(reader_profile=QRAG_QUERY_READER_PROFILE,
+            reader_prompt_sha256=QRAG_QUERY_PROMPT_SHA256)
+    cfg = RunConfig.from_dict(value)
+    raw_candidates = [{"document_id":"c0","text":"first"},{"document_id":"c1","text":"second"}]
+    request = dict(question="Which?",seed=23,max_steps=2,candidates=raw_candidates)
+    nested = to_jsonable(tuple(
+        RetrievalResult(Document(row["document_id"],row["text"],title=f"policy-title-{i}"),
+            0.0, i+1) for i,row in enumerate(raw_candidates)))
+    response = policy_response(raw_candidates)
+    response["candidate_text_sha256"] = content_hash(("Title: policy-title-0\nfirst", "Title: policy-title-1\nsecond"))
+    record = {"schema":f"agentinputlab.qrag.policy-replay.{'v1' if tamper=='v1' else 'v2'}",
+        "request":request,"policy_request":{**request,"candidates":nested},
+        "artifact_identity_sha256":cfg.create_intervention().artifacts.identity_sha256,"response":response}
+    if tamper in ("title","body"):
+        nested[0]["document"]["title" if tamper=="title" else "text"] = "changed"
+    elif tamper=="order":
+        nested.reverse()
+    elif tamper=="seed":
+        record["policy_request"]["seed"] = 24
+    path=tmp_path/"policy.json"
+    path.write_text(json.dumps(to_jsonable(record)))
+    value["runtime"].update(policy_replay_path=str(path),
+        policy_replay_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    if tamper is not None:
+        with pytest.raises(AgentInputLabError):
+            RunConfig.from_dict(value).run(state())
+        assert not backend.requests and not invocations
+    else:
+        result=RunConfig.from_dict(value).run(state())
+        assert len(invocations)==len(backend.requests)==1
+        assert result["record"]["usage"]["embedding_calls"]==6
+        assert result["record"]["usage"]["model_calls"]==1
+        wanted=invocations[0][1]["request"]["payload"]["candidates"]
+        assert wanted==raw_candidates
+        prompt=backend.requests[0].prompt
+        assert "first" in prompt and "second" in prompt and "policy-title" not in prompt
+    assert not selections

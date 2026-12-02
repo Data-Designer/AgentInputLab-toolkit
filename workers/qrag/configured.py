@@ -46,7 +46,11 @@ class _Policy:
                     for index, row in enumerate(candidates))))
         ids = tuple(row["document_id"] for row in candidates)
         trajectory, selected, usage, _ = _validate_response(response, ids)
-        if response.get("candidate_text_sha256") != content_hash(tuple(row["text"].strip() for row in candidates)):
+        # A saved policy's text hash was already checked by load_policy_replay,
+        # including any explicitly pinned title-aware policy input. Live
+        # selection still receives body-only candidates and must match them.
+        if ("policy_replay_path" not in value and response.get("candidate_text_sha256")
+                != content_hash(tuple(row["text"].strip() for row in candidates))):
             raise ValidationError("Q-RAG policy candidate text checksum mismatch")
         return SelectorResult(trajectory=trajectory, selected_indices=selected,
             embedding_calls=usage["embedding_calls"], accelerator_seconds=usage["accelerator_seconds"])

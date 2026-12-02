@@ -1641,6 +1641,14 @@ runs once. Its effective output ceiling is the smaller of the configured
 per-call cap and remaining total budget; failures and available raw responses
 are retained without automatic retries.
 
+For the factorial native query reader only, `agentinputlab.qrag.policy-replay.v2`
+also accepts a complete original `policy_request` with nested ranked
+`RetrievalResult` candidates. Use it when the saved policy saw document titles
+but the reader saw only document bodies. The question, ordered document IDs,
+bodies, seed and horizon must match the reader request exactly; title-aware
+policy text is validated against the saved response checksum. The reader
+continues to receive the original body-only candidates.
+
 `acquire.r2ag.common_support` can bind an existing backbone-matched R2AG artifact
 without injecting a Python runtime object:
 

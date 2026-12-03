@@ -201,6 +201,10 @@ def budget_and_input_readiness(workflow, adapter, examples):
         minimum += settings.get("num_hypotheses", 8)
     elif run.release_id in {"plan.plan_and_budget.full", "plan.plan_and_budget.hard_cap_extension"}:
         minimum = 1 if run.artifacts.get("records") or run.parameters.get("records") else 3
+    elif run.release_id == "plan.plan_and_budget.native_regenerated_soft_budget":
+        # Decomposition and credit assessment each generate a response.
+        # Static IR then ranks documents without another generation call.
+        minimum = 2 if target["benchmark_id"].startswith(("beir.", "bright.", "trec_dl.")) else 3
     elif (run.release_id == "acquire.qrag.common_support"
           and "trace_ranking" in target.get("predictor_parameters", {})):
         minimum = 0  # the frozen local ranker does not require a text-generation call

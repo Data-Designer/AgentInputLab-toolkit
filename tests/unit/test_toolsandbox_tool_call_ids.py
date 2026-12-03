@@ -58,6 +58,25 @@ def test_alias_does_not_collide_with_an_existing_valid_id():
     assert repairs[0]["original_id"] == raw
 
 
+def test_escaped_surrogate_id_is_lossless_and_trace_is_utf8():
+    raw, other = "opaque-\ud800", "opaque-\ud801"
+    expected = "ail_call_" + hashlib.sha256(raw.encode("utf-8", errors="surrogatepass")).hexdigest()[:32]
+    response = response_with_ids(raw, expected, other)
+    before = deepcopy(response)
+    repairs = _normalize_tool_call_ids(response)
+    calls = response.choices[0].message.tool_calls
+    assert calls[0].id == expected + "_1" and calls[1].id == expected
+    assert len({call.id for call in calls}) == 3 and all(call.id.isidentifier() for call in calls)
+    assert [call.function for call in calls] == [call.function for call in before.choices[0].message.tool_calls]
+    assert response.usage == before.usage and len(repairs) == 2
+    serialized = json.dumps(repairs, ensure_ascii=False).encode("utf-8")
+    for entry, original, patched in zip(json.loads(serialized), (raw, other), (calls[0], calls[2]), strict=True):
+        assert entry["original_id_encoding"] == "json-string"
+        assert json.loads(entry["original_id"]) == original
+        assert entry["normalized_id"] == patched.id
+    assert _normalize_tool_call_ids(response) == []
+
+
 def test_duplicate_ids_are_not_deduplicated_and_distinct_ids_stay_distinct():
     response = response_with_ids("call-1", "call-1", "call.1")
     repairs = _normalize_tool_call_ids(response)

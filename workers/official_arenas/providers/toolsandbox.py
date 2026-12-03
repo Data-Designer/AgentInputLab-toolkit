@@ -778,16 +778,17 @@ def _intervened_agent(
                 extra_body=native_extra_body(config, "agent_extra_body",
                     defaults={"chat_template_kwargs": {"enable_thinking": False}}),
             )
+            # Account for the provider response even if local tool conversion fails.
             budget["model_calls"] += 1
+            _record_openai_usage(self.usage, response)
+            reported = getattr(response, "usage", None)
+            budget["output_tokens"] += int(getattr(reported, "completion_tokens", 0) or 0)
             self._last_response = response
             self._last_advertised_tool_names = _openai_tool_names(openai_tools)
             enforcement = _enforce_agent_tool_budget(response, budget=budget)
             if enforcement is not None:
                 self.budget_enforcements.append(enforcement)
             self.compatibility_repairs.extend(_normalize_tool_call_ids(response))
-            _record_openai_usage(self.usage, response)
-            reported = getattr(response, "usage", None)
-            budget["output_tokens"] += int(getattr(reported, "completion_tokens", 0) or 0)
             return response
 
     return IntervenedAgent()
@@ -824,7 +825,18 @@ def _normalize_tool_call_ids(response: Any) -> list[dict[str, str]]:
         if not isinstance(original, str) or not original or original.isidentifier():
             continue
         if original not in aliases:
-            base = "ail_call_" + hashlib.sha256(original.encode()).hexdigest()[:32]
+            recorded_id = original
+            encoding = {}
+            try:
+                raw_id = original.encode("utf-8")
+            except UnicodeEncodeError:
+                # The SDK can preserve an escaped surrogate in an opaque JSON
+                # string. Keep the exact code units without putting invalid
+                # UTF-8 in the persisted attribution report.
+                raw_id = original.encode("utf-8", errors="surrogatepass")
+                recorded_id = json.dumps(original, ensure_ascii=True)
+                encoding = {"original_id_encoding": "json-string"}
+            base = "ail_call_" + hashlib.sha256(raw_id).hexdigest()[:32]
             alias = base
             suffix = 0
             while alias in reserved:
@@ -834,8 +846,9 @@ def _normalize_tool_call_ids(response: Any) -> list[dict[str, str]]:
             reserved.add(alias)
             repairs.append({
                 "kind": "tool_call_id_to_python_identifier",
-                "original_id": original,
+                "original_id": recorded_id,
                 "normalized_id": alias,
+                **encoding,
             })
         call.id = aliases[original]
     return repairs
@@ -1055,9 +1068,11 @@ def _tracked_user(
                     tools_were_given=self._tools_were_given,
                 )
                 if repair is None:
+                    # Worker stderr may be exported; generated tool fields can
+                    # contain protected scenario content or user information.
                     raise OfficialArenaError(
                         "ToolSandbox user emitted unsupported tools without an "
-                        f"advertised schema: {_response_tool_calls(self._last_response)!r}"
+                        "advertised schema"
                     ) from None
                 self.compatibility_repairs.append(
                     {
@@ -1157,7 +1172,11 @@ def _tracked_user(
                 extra_body=native_extra_body(config, "environment_extra_body",
                     defaults={"chat_template_kwargs": {"enable_thinking": False}}),
             )
+            # Account for the provider response even if local tool conversion fails.
             budget["model_calls"] += 1
+            _record_openai_usage(self.usage, response)
+            reported = getattr(response, "usage", None)
+            budget["output_tokens"] += int(getattr(reported, "completion_tokens", 0) or 0)
             self._last_response = response
             self._tools_were_given = tools_were_given
             self._last_advertised_tool_names = _openai_tool_names(openai_tools)
@@ -1172,9 +1191,6 @@ def _tracked_user(
                     }
                 )
             self.compatibility_repairs.extend(_normalize_tool_call_ids(response))
-            _record_openai_usage(self.usage, response)
-            reported = getattr(response, "usage", None)
-            budget["output_tokens"] += int(getattr(reported, "completion_tokens", 0) or 0)
             return response
 
     return TrackedUser()

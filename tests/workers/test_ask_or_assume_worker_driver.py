@@ -378,6 +378,35 @@ class AskOrAssumeWorkerTests(unittest.TestCase):
         self.assertFalse(result["openhands_full_system"])
         self.assertFalse(result["ua_multi_parity_claimed"])
 
+    def test_schema_permitted_question_extension_is_kept_only_in_trace(self) -> None:
+        question = {"id": "repo", "text": "Which repository?", "fixture_annotation": "retain"}
+        intent = {"needs_clarification": True, "reasons": "Repository is ambiguous."}
+        clarified = {"questions": [question], "wait_for_response": True}
+        runtime, backend = self.runtime([intent, clarified])
+        control, control_backend = self.runtime([intent, {"questions": [
+            {"id": "repo", "text": "Which repository?"}], "wait_for_response": True}])
+        request = request_payload(prompt_hash=_sha(_PROMPT))
+        result = runtime.run(request)
+        ref = control.run(request)
+        self.assertEqual(backend.calls, control_backend.calls)
+        self.assertEqual(result["usage"], ref["usage"])
+        self.assertEqual(result["payload"]["transition"], "await")
+        self.assertEqual(result["payload"]["clarification_question"], ref["payload"]["clarification_question"])
+        self.assertEqual(result["payload"]["clarification_questions"], ref["payload"]["clarification_questions"])
+        trace = result["payload"]["decision_trace"][1]
+        self.assertEqual(trace["question_extensions"], [{"index": 0, "fields": {"fixture_annotation": "retain"}}])
+        self.assertNotIn("question_extensions", ref["payload"]["decision_trace"][1])
+
+    def test_question_extensions_cannot_bypass_declared_or_semantic_constraints(self) -> None:
+        from workers.ask_or_assume.driver import _validate_clarify_call
+
+        with self.assertRaisesRegex(DriverError, "unknown fields"):
+            _validate_clarify_call({"questions": [{"id": "q", "text": "Question?", "extra": True}]},
+                                   question_schema={"additionalProperties": False})
+        with self.assertRaisesRegex(DriverError, "text must be non-empty text"):
+            _validate_clarify_call({"questions": [{"id": "q", "text": "", "extra": "more"}]},
+                                   question_schema={"additionalProperties": True})
+
     def test_verdict_only_path_uses_one_model_call(self) -> None:
         runtime, backend = self.runtime(
             [

@@ -530,7 +530,8 @@ class AskOrAssumeRuntime:
                 tool=self.assets.clarify_tool,
                 seed=request.seed + 1,
             )
-            clarify = _validate_clarify_call(clarify_arguments)
+            question_schema = self.assets.clarify_tool["function"]["parameters"]["properties"]["questions"]["items"]
+            clarify = _validate_clarify_call(clarify_arguments, question_schema=question_schema)
             questions = clarify["questions"]
             clarification_message = _render_official_clarify_message(clarify["message"], questions)
             trace.append(
@@ -545,6 +546,8 @@ class AskOrAssumeRuntime:
                     "rendered_message": clarification_message,
                 }
             )
+            if clarify["question_extensions"]:
+                trace[-1]["question_extensions"] = clarify["question_extensions"]
         return {
             "status": "ok",
             "request_id": request.request_id,
@@ -782,7 +785,7 @@ def _validate_intent_decision(value: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _validate_clarify_call(value: Mapping[str, Any]) -> dict[str, Any]:
+def _validate_clarify_call(value: Mapping[str, Any], *, question_schema: Mapping[str, Any]) -> dict[str, Any]:
     if set(value) - {"message", "questions", "wait_for_response"}:
         raise DriverError("BACKEND_OUTPUT_INVALID", "clarify call returned unknown fields")
     message = value.get("message", "")
@@ -797,9 +800,11 @@ def _validate_clarify_call(value: Mapping[str, Any]) -> dict[str, Any]:
     if not raw_questions:
         raise DriverError("BACKEND_OUTPUT_INVALID", "clarify requires at least one question")
     questions: list[Mapping[str, Any]] = []
+    extensions: list[dict[str, Any]] = []
     for index, raw in enumerate(raw_questions):
         item = _mapping(raw, f"clarify question {index}")
-        if set(item) - {"id", "text", "options", "default"}:
+        extra_fields = set(item) - {"id", "text", "options", "default"}
+        if extra_fields and question_schema.get("additionalProperties", True) is not True:
             raise DriverError("BACKEND_OUTPUT_INVALID", "clarify question has unknown fields")
         question_id = _text(item.get("id"), f"clarify question {index} id")
         text = _text(item.get("text"), f"clarify question {index} text")
@@ -814,7 +819,11 @@ def _validate_clarify_call(value: Mapping[str, Any]) -> dict[str, Any]:
         questions.append(
             {"id": question_id, "text": text, "options": list(options), "default": default}
         )
-    return {"message": message.strip(), "questions": tuple(questions), "wait": wait}
+        if extra_fields:
+            # Preserve schema-permitted extensions in the trace only. They are
+            # not used to render a question or change wait/force semantics.
+            extensions.append({"index": index, "fields": {name: item[name] for name in sorted(extra_fields)}})
+    return {"message": message.strip(), "questions": tuple(questions), "wait": wait, "question_extensions": extensions}
 
 
 def _render_official_clarify_message(preamble: str, questions: Sequence[Mapping[str, Any]]) -> str:

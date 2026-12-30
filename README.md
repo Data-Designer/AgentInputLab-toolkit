@@ -8,7 +8,7 @@ A Python toolkit and typed JavaScript client for composing and evaluating input 
 
 This public repository contains reusable library code, worker adapters, synthetic tests and documentation. It contains no paper results, experiment logs, datasets, trained weights or private execution configuration.
 
-[Website](https://data-designer.github.io/AgentInputLab/) · [PyPI](https://pypi.org/project/agentinputlab/) · [Source](https://github.com/Data-Designer/AgentInputLab-toolkit) · [Citation](#citation)
+[Website](https://data-designer.github.io/AgentInputLab/) · [PyPI](https://pypi.org/project/agentinputlab/) · [Source](https://github.com/Data-Designer/AgentInputLab-toolkit) · [Paper reproduction](#paper-reproduction) · [Citation](#citation)
 
 ## Install
 
@@ -231,6 +231,30 @@ The catalog is not an all-combinations support guarantee. Real acceptance was
 run within a declared, owner-approved scope; paused, training-dependent,
 environment-blocked and failed configurations remain distinct. See
 [coverage boundaries](https://github.com/Data-Designer/AgentInputLab-toolkit/blob/main/docs/acceptance-coverage.md) before choosing a profile.
+
+## Paper reproduction
+
+The paper reports 31 dataset interfaces in [AgentInputLab 0.1.0a14](https://pypi.org/project/agentinputlab/0.1.0a14/).
+To inspect that release, use a fresh Python 3.10+ environment and the version
+pin below. Some examples bundled with this release still refer to 0.1.0a12.
+
+```sh
+python -m pip install agentinputlab==0.1.0a14
+python -m agentinputlab --version
+python -m agentinputlab doctor --offline --json
+python -m agentinputlab smoke --json
+python -m agentinputlab datasets list
+python -m agentinputlab config init > paper-example.json
+python -m agentinputlab config run paper-example.json --query "Schedule a meeting for Friday."
+```
+
+The offline checks should report `"ok": true`. The example applies the
+Plan-and-Solve prompt without calling a model or scoring a benchmark.
+
+[Download the Table 2 scores (JSON)](https://data-designer.github.io/AgentInputLab/paper-results.json).
+Each row lists one method. Its `cells` give the Official and Valid scores for
+each arena and backbone on a 0–100 scale. Recomputing the paired comparisons
+and bootstrap intervals requires per-task records that are outside this release.
 
 ## Citation
 
